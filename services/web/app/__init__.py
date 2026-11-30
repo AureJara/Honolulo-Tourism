@@ -12,6 +12,7 @@ from honolulo_common.errors import ApiError, problem_response, register_error_ha
 from honolulo_common.location import Location
 
 from .config import Config
+from .public_cache import MemoryCache
 from .ratelimit import MemoryStore, RateLimiter, default_rules
 from .security import apply_session_changes, issue_csrf_cookie
 from .upstream import init_state
@@ -44,6 +45,7 @@ def create_app(overrides: dict | None = None) -> Flask:
 
     limiter = RateLimiter(default_rules(), MemoryStore(), enabled=app.config["RATE_LIMIT_ENABLED"])
     app.extensions["rate_limiter"] = limiter
+    app.extensions["public_cache"] = MemoryCache(app.config["PUBLIC_CACHE_TTL_S"], app.config["PUBLIC_CACHE_MAX_ENTRIES"])
 
     @app.before_request
     def rate_limit():

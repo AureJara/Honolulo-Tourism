@@ -18,6 +18,7 @@ Con Docker use ``docker compose up --build`` (ver README).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import socket
@@ -206,16 +207,53 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.terminate()
 
 
-def up(env: dict) -> None:
+# ------------------------------------------------------------------- servidores
+# Con qué se sirve cada servicio. Cada servidor se registra con ``@web_server``: añadir otro es escribir una función que devuelva
+# la orden de arranque; ``up`` no se modifica (principio abierto/cerrado). ``module`` es el paquete que debe estar instalado.
+@dataclass(frozen=True)
+class WebServer:
+    command: Callable[[str, int], list]
+    module: "str | None" = None
+
+
+WEB_SERVERS: dict[str, WebServer] = {}
+
+
+def web_server(name: str, *, module: "str | None" = None):
+    def decorator(func):
+        WEB_SERVERS[name] = WebServer(func, module)
+        return func
+    return decorator
+
+
+@web_server("flask")
+def _flask_server(service: str, port: int) -> list:
+    return [sys.executable, "-m", "flask", "--app", "wsgi", "run", "--host", "127.0.0.1", "--port", str(port), "--no-reload"]
+
+
+@web_server("waitress", module="waitress")
+def _waitress_server(service: str, port: int) -> list:
+    return [sys.executable, str(ROOT / "scripts" / "serve_waitress.py"), service, "--port", str(port)]
+
+
+def ensure_web_server(name: str) -> None:
+    server = WEB_SERVERS[name]
+    if server.module and importlib.util.find_spec(server.module) is None:
+        raise SystemExit(f"El servidor «{name}» necesita el paquete {server.module}. "
+                         "Instálalo con: pip install -r requirements-dev.txt")
+
+
+def up(env: dict, server: str = "flask") -> None:
+    ensure_web_server(server)
     ensure_ports_free()
     LOG_DIR.mkdir(exist_ok=True)
     procs: list[subprocess.Popen] = []
     try:
+        print(f"Servidor de los servicios: {server}")
         for service, port in PORTS.items():
             log = open(LOG_DIR / f"{service}.log", "w", encoding="utf-8")
             procs.append(subprocess.Popen(
-                [sys.executable, "-m", "flask", "--app", "wsgi", "run", "--host", "127.0.0.1",
-                 "--port", str(port), "--no-reload"],
+                WEB_SERVERS[server].command(service, port),
                 cwd=ROOT / "services" / service, env=service_env(env, service), stdout=log, stderr=subprocess.STDOUT))
         for service, port in PORTS.items():
             ok = wait_healthy(service, port)
@@ -314,14 +352,19 @@ def _configure_up(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-rate-limit", action="store_true",
                         help="desactiva el límite de peticiones por IP (solo para la QA automática, que hace cientos de "
                              "registros desde una misma IP)")
+    parser.add_argument("--server", choices=sorted(WEB_SERVERS), default="flask",
+                        help="flask: servidor de desarrollo (cierra la conexión tras cada respuesta y, con cientos de "
+                             "conexiones, Windows se queda sin puertos); waitress: reutiliza las conexiones, como gunicorn "
+                             "en Docker (pip install -r requirements-dev.txt)")
 
 
 @command("up", "migra la base de datos y levanta los servicios", needs_database=True, configure=_configure_up)
 def _cmd_up(args, env) -> None:
+    ensure_web_server(args.server)                  # si falta el paquete, que falle antes de migrar y no después
     if args.no_rate_limit:
         env["RATE_LIMIT_ENABLED"] = "0"
     migrate(env)
-    up(env)
+    up(env, args.server)
 
 
 @command("migrate", "aplica las migraciones", needs_database=True)

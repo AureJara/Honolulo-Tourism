@@ -39,6 +39,10 @@ class Config:
     # cualquiera podría falsificarlo para saltarse el límite.
     TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
 
+    # Caché corta de la lista y el detalle de lugares (ver public_cache.py). 0 la desactiva.
+    PUBLIC_CACHE_TTL_S = float(os.getenv("PUBLIC_CACHE_TTL_S", "5"))
+    PUBLIC_CACHE_MAX_ENTRIES = int(os.getenv("PUBLIC_CACHE_MAX_ENTRIES", "512"))
+
     # Las peticiones normales son diminutas; solo la subida de fotos del administrador es grande.
     SMALL_REQUEST_LIMIT = 32 * 1024
     MAX_CONTENT_LENGTH = 6 * 1024 * 1024

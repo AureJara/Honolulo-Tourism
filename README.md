@@ -133,6 +133,11 @@ inventa datos (RN03) y mostrará el aviso de servicio no disponible.
 > `dev.py`, `run_tests.py` y `stress.py` usan siempre el Python del proyecto (`.venv`): si los lanzas con el Python del
 > sistema se relanzan solos con el del proyecto (`HONOLULO_SIN_VENV=1` lo desactiva), así no falta ninguna librería.
 
+**Servidor de los servicios.** Por defecto `dev.py up` usa el servidor de desarrollo de Flask. Con
+`python scripts/dev.py up --server waitress` usa **waitress**, un servidor de producción que funciona en Windows: reutiliza
+las conexiones y aguanta cientos de personas a la vez sin dejar al equipo sin puertos (ver «Resistencia a abusos y pruebas de
+estrés»). Es el que conviene para medir carga. En Docker se usa gunicorn.
+
 **Correo con el código de confirmación (envío real).** Mientras no configures un correo, `dev.py up` trabaja en *modo
 archivo*: el mensaje queda en `.mail/` y **no se envía**. Lo dice al arrancar y también la pantalla del código
 («Modo de desarrollo: el código NO se envió a tu correo…»): `auth` informa en `delivery` si el correo sale a Internet y la
@@ -188,9 +193,9 @@ de desarrollo): se verificaron con pruebas estáticas y ejecutando el script, y 
 ## Pruebas
 
 ```bash
-python scripts/run_tests.py            # revisión de secretos + 934 pruebas: común 178 · auth 157 · weather 30 · forecast 88 · catalog 235 · web 246
+python scripts/run_tests.py            # revisión de secretos + 966 pruebas: común 192 · auth 157 · weather 30 · forecast 88 · catalog 235 · web 264
 python scripts/dev.py up --mail file --no-rate-limit   # (otra terminal) el sistema para la QA de extremo a extremo
-cd qa && python -m pytest -q           # 176 pruebas de QA de extremo a extremo contra el sistema corriendo
+cd qa && python -m pytest -q           # 191 pruebas de QA de extremo a extremo contra el sistema corriendo
 ```
 
 La integración continua (`.github/workflows/tests.yml`, GitHub Actions con Python 3.12) ejecuta en cada `push` a `main` y
@@ -282,7 +287,7 @@ mide también a una persona normal que entra desde otra IP, porque lo importante
 **una persona abusadora perjudica a las demás**.
 
 ```bash
-python scripts/dev.py up --no-rate-limit          # capacidad real (sin el límite por IP)
+python scripts/dev.py up --no-rate-limit --server waitress   # capacidad real (sin el límite por IP)
 python scripts/stress.py baseline                 # latencia en calma
 python scripts/stress.py read-flood --concurrency 100 --duration 15
 python scripts/stress.py ramp                     # sube de 10 a 400 conexiones para ver dónde se degrada
@@ -293,7 +298,46 @@ python scripts/stress.py recovery                 # ¿vuelve a la normalidad?
 # el límite por IP en acción (otra IP para la persona normal):  TRUSTED_PROXY_HOPS=1 python scripts/dev.py up
 ```
 
-Medido en Windows con el servidor de desarrollo de Flask (cifras de referencia: varían con la carga del equipo):
+**Con k6** (`scripts/k6/rampa.js`): la misma rampa, con la misma persona normal, pero medida con
+[k6](https://github.com/grafana/k6/releases), que no se instala con pip. `stress.py` es Python y, desde unas 100 conexiones,
+gasta más CPU que la propia web; k6 gasta ~30 % de un núcleo y mide mejor el techo real. Solo acepta el sistema local.
+
+```bash
+k6 run scripts/k6/rampa.js                                   # tabla final con el mismo formato que stress.py
+K6_WEB_DASHBOARD=true k6 run scripts/k6/rampa.js             # además, gráficos en vivo en http://127.0.0.1:5665
+```
+
+**Capacidad: rampa de 10 a 400 conexiones** (Windows, i5-10300H de 4 núcleos, noviembre de 2026; la herramienta de carga corre
+en el mismo equipo; cifras de referencia):
+
+| Conexiones | Servidor de Flask | waitress | waitress + caché (`stress.py`) | waitress + caché (k6) |
+|---|---|---|---|---|
+| 10 | 196/s · p95 98 ms | 268/s · p95 92 ms | 550/s · p95 32 ms | 723/s · p95 34 ms |
+| 100 | 224/s · p95 602 ms | 265/s · p95 473 ms | 556/s · p95 323 ms | 752/s · p95 226 ms |
+| 200 | **1 650 errores** | 265/s · p95 1 014 ms | 542/s · p95 687 ms | 761/s · p95 282 ms |
+| 400 | **6 713 errores**; la persona normal, 0 de 12 | 276/s · p95 2 028 ms | 534/s · p95 1 484 ms | 771/s · **p95 842 ms** |
+
+Con waitress no hubo ningún error en ningún escalón (tampoco con 500 conexiones) y la persona normal recibió todas sus
+respuestas. Con k6 y 400 conexiones el p95 quedó en 842 ms (meta: menos de 1 s), pero en otra corrida con el panel en vivo
+de k6 abierto en el mismo equipo dio 1 249 ms: **a 400 conexiones el sistema está justo en el límite de la meta**, y sin
+errores en ambos casos. Las pruebas de abuso dan lo mismo que antes, salvo los mensajes gigantes: waitress contesta `413` al
+instante y cierra la conexión sin leer el cuerpo, así que el cliente de la prueba suele ver «conexión cerrada» en lugar del
+código. El cuello de botella ahora es la web: un solo proceso de Python usa ≈ 1 núcleo (PostgreSQL, menos del 21 %).
+
+**Qué se corrigió para llegar ahí:**
+
+1. **Conexiones que no se reutilizaban.** El servidor de desarrollo de Flask responde `Connection: close`: cada petición, tanto
+   hacia la web como de la web hacia `catalog`, abría una conexión nueva y dejaba un puerto ocupado un par de minutos. Con
+   200 conexiones se sumaban ~16 400, el tope de Windows, y todo fallaba. `--server waitress` las reutiliza: el máximo de
+   conexiones en espera pasó de 16 530 a 637.
+2. **El tope de `select()` en Windows.** waitress vigila las conexiones con `select()`, que en Windows admite 512 sockets. Con
+   más, el proceso **se caía** («too many file descriptors in select()»); lo destapó k6. Ahora acepta hasta 510 y las demás
+   esperan en la cola del sistema operativo (`scripts/serve_waitress.py`). En Linux y macOS usa `poll()`, sin ese tope.
+3. **Caché corta de lugares** (`services/web/app/public_cache.py`). La lista y el detalle de lugares son iguales para todo el
+   mundo; cada visita costaba una llamada a `catalog` y a su base, y `catalog` agotaba un núcleo. Ahora la web los guarda 5 s.
+   Duplicó la capacidad. Las opiniones siguen sin caché.
+
+Medido antes en Windows con el servidor de desarrollo de Flask (cifras de referencia: varían con la carga del equipo):
 
 | Prueba | Resultado |
 |---|---|
@@ -326,6 +370,9 @@ se construyeron):
   servicio lento puede ocuparlos todos hasta 12 s. Conviene subir `--threads` (la web casi solo espera) y vigilar los tiempos.
 - **El límite por IP no frena un ataque distribuido** (muchas IP a la vez) y vive en la memoria de un solo proceso. Para eso
   hace falta protección en el borde (CDN o WAF) y, con varios procesos, un almacén compartido (ver «Cómo extender»).
+- **El techo es ahora un proceso de la web.** Para pasar de ~750 respuestas/s haría falta correr la web en varios procesos, y
+  entonces el límite por IP, la caché de lugares y la renovación de sesión deberían compartirse entre ellos (p. ej. Redis):
+  si no, una edición borraría la caché de un solo proceso y los demás mostrarían el dato viejo hasta 5 s.
 
 ## API
 
@@ -337,7 +384,7 @@ La web expone el contrato del spec en `/api/v1/…`; todo el módulo meteorológ
 | `GET /api/v1/weather/forecast?date=` · `…/calendar?month=` | forecast | RF04, RF05, RF09 |
 | `GET /api/v1/weather/evaluation/{forecast_id}` · `…/evaluation?date=` | forecast | RF10, RF11, RN06, RN07 |
 | `GET·PUT /api/v1/weather/scoring-parameters` | forecast | RF11 (PUT solo `admin`) |
-| `GET /api/v1/places[/{slug}]` · `GET /media/{clave}` | catalog (público; incluye `rating`) | Esc. 6 |
+| `GET /api/v1/places[/{slug}]` · `GET /media/{clave}` | catalog (público; incluye `rating`; la web guarda los lugares 5 s) | Esc. 6 |
 | `GET /api/v1/places/{slug}/reviews?limit=&offset=` | catalog (público, sin caché) | Opiniones |
 | `GET·PUT·DELETE /api/v1/places/{slug}/reviews/mine` | catalog (sesión) | Mi opinión |
 | `PUT /api/v1/reviews/{id}/pin` · `DELETE /api/v1/reviews/{id}` | catalog (solo `admin`) | Moderación |
@@ -359,7 +406,11 @@ Errores en `application/problem+json`.
   Fórmula por defecto (parámetro del sistema, versionada): `score = 100·Σ(wᵢ·sᵢ)/Σ(wᵢ)` con pesos temperatura 0,25 ·
   lluvia 0,25 · humedad 0,15 · condición 0,15 · precipitación 0,10 · viento 0,10. Etiquetas: ≥ 90 «Muy buena precisión»
   · ≥ 75 «Buena» · ≥ 60 «Aceptable» · menor «Baja».
-- Tras editar un lugar, los visitantes pueden ver el texto anterior hasta 30 s (caché pública corta).
+- **Caché de lugares.** La web guarda 5 s la lista y el detalle de lugares (`PUBLIC_CACHE_TTL_S`; con `0` se desactiva).
+  Solo respuestas correctas y sin sesión; cualquier cambio hecho a través de la web (editar un lugar, publicar una opinión) la
+  borra al instante, y lo que se cambie directamente en `catalog` se ve como mucho 5 s después. Además, el navegador puede
+  mostrar el texto anterior hasta 30 s (`Cache-Control: public, max-age=30`). Las respuestas llevan `X-Cache: HIT` o `MISS`.
+  Las opiniones nunca se guardan.
 
 ## Cómo extender el sistema (SOLID, en especial abierto/cerrado)
 
@@ -374,6 +425,8 @@ extensión (cada uno tiene pruebas que lo demuestran, `test_extensibility.py` y 
 | Una regla de contraseña (p. ej. lista de claves filtradas) | función con `@password_rule` | `services/auth/app/passwords.py` |
 | Una norma para los comentarios (p. ej. filtro de insultos) o un saneador | función con `@comment_rule` / `@comment_sanitizer` | `services/catalog/app/review_schemas.py` |
 | Un comando de desarrollo | función con `@command("nombre", ...)` | `scripts/dev.py` |
+| Otro servidor para `dev.py up` | función con `@web_server("nombre", module="paquete")` que devuelva la orden de arranque | `scripts/dev.py` |
+| Otro almacén de la caché de lugares (p. ej. Redis, con varios procesos) | clase con `get_or_load(clave, cargar)` e `invalidate(prefijo)` | `services/web/app/public_cache.py` |
 | Una acción en la ventana de opiniones | entrada en la tabla `ACTIONS` + botón con `data-action` | `services/web/app/static/js/reviews.js` |
 | Una regla de límite de peticiones | `Rule` en `default_rules()` (o `limiter.add(Rule(...))`) | `services/web/app/ratelimit.py` |
 | Otro almacén del límite (p. ej. Redis, con varios procesos) | clase con el método `hit(clave, límite, ventana)` | `services/web/app/ratelimit.py` |
@@ -392,8 +445,8 @@ en la web, `reviews_api.py` y `admin_reviews.py` separados de la pasarela del cl
 - **JWT HS256 con secreto compartido** entre `auth`, `weather`, `forecast` y `catalog` (la web no lo conoce); el paso
   natural es RS256 + JWKS. Un access token dura 15 min (no se revoca al cerrar sesión; el refresh sí).
 - **Scheduler en proceso**: `weather` y `forecast` corren con **un solo worker** para no duplicar consultas al proveedor.
-- **Web con un worker**: la renovación de tokens rotatorios se coordina en memoria; con varios procesos haría falta
-  afinidad de sesión o un almacén compartido.
+- **Web con un worker**: la renovación de tokens rotatorios y la caché de lugares viven en memoria; con varios procesos haría
+  falta afinidad de sesión o un almacén compartido.
 - **Fotos en disco** (volumen `media`); la interfaz `storage.py` permite pasar a S3.
 - **Tailwind por CDN** y fuentes de Google, como en el diseño; para producción conviene compilar y autoalojar.
 - **Política de privacidad**: texto base que requiere revisión legal.
@@ -427,5 +480,7 @@ scripts/devenv.py            lee y genera .env.local (secretos aleatorios; fuera
 scripts/check_secrets.py     falla si hay contraseñas o claves escritas en el código
 scripts/freeze_lock.py       regenera requirements-lock.txt (versiones exactas probadas)
 scripts/stress.py            pruebas de estrés del sistema local (solo 127.0.0.1)
+scripts/k6/rampa.js          la misma rampa de carga con k6 (más liviano; solo el sistema local)
+scripts/serve_waitress.py    arranca un servicio con waitress (`dev.py up --server waitress`)
 scripts/run_tests.py         revisión de secretos + todas las suites
 ```

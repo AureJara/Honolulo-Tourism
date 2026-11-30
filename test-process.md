@@ -18,18 +18,18 @@ El grupo sigue un **ciclo corto y repetible**:
 
 | Nivel / Tipo | Qué cubre | Dónde / Herramienta | Cantidad actual |
 |---|---|---|---|
-| **Unitarias e integración** (caja blanca/gris) | Reglas de negocio, validación, permisos, modelo de pronóstico de afluencia, boletería, BFF contra servicios simulados, base PostgreSQL real | `libs/*/tests` y `services/*/tests` · pytest | 934 (común 178, auth 157, weather 30, forecast 88, catalog 235, web 246) |
+| **Unitarias e integración** (caja blanca/gris) | Reglas de negocio, validación, permisos, modelo de pronóstico de afluencia, boletería, BFF contra servicios simulados, base PostgreSQL real | `libs/*/tests` y `services/*/tests` · pytest | 966 (común 192, auth 157, weather 30, forecast 88, catalog 235, web 264) |
 | **Aceptación** (caja negra) | Escenarios Gherkin del spec contra el sistema en marcha, con correo y proveedor reales de desarrollo | `qa/test_e2e_acceptance.py` | 29 |
 | **Seguridad** | JWT manipulado, escalada de privilegios, CSRF, XSS/SQLi, subidas maliciosas, cabeceras y cookies | `qa/test_security.py` | 49 |
 | **Privacidad, límite por IP y auditoría** | Contraseñas y secretos fuera de registros, bloqueo con 429, auditoría de seguridad | `qa/test_privacy_secrets.py`, `qa/test_rate_limit_and_audit.py` | 18 y 10 |
 | **Resiliencia y sesión** | Servicios caídos, degradación de la interfaz, renovación de sesión concurrente | `qa/test_resilience.py`, `qa/test_session.py` | 7 y 6 |
 | **Integridad de datos** | Restricciones de la base ante datos inválidos | `qa/test_db_integrity.py` | 16 |
-| **Rendimiento y estrés** | Latencia p50/p95 y concurrencia; conexiones masivas y lentas, cuerpos gigantes | `qa/test_performance.py`, `scripts/stress.py` | 12 (+ herramienta propia) |
+| **Rendimiento y estrés** | Latencia p50/p95 y concurrencia; conexiones masivas y lentas, cuerpos gigantes; rampa de 10 a 400 conexiones | `qa/test_performance.py`, `scripts/stress.py`, `scripts/k6/rampa.js` | 12 (+ herramienta propia y k6) |
 | **Funciones nuevas (e2e)** | Opiniones y moderación, entrega de correo, afluencia y boletería de punta a punta | `qa/test_reviews_e2e.py`, `test_email_delivery.py`, `test_visits_e2e.py`, `test_tickets_e2e.py` | 23, 6, 10 y 5 |
 | **Interfaz y accesibilidad** | Flujos reales, teclado, móvil 375 px, WCAG 2.1 AA, comportamiento de la interfaz con jsdom | Manual + axe-core + jsdom | Revisión manual |
 | **Análisis estático** | Secretos en el código y dependencias con vulnerabilidades conocidas | `scripts/check_secrets.py` · pip-audit | En cada cambio |
 
-> **Total:** 934 pruebas unitarias e integración + 191 de extremo a extremo = **1 125 pruebas automáticas**.
+> **Total:** 966 pruebas unitarias e integración + 191 de extremo a extremo = **1 157 pruebas automáticas**.
 
 ---
 
@@ -42,6 +42,8 @@ El grupo sigue un **ciclo corto y repetible**:
 | **`responses`** (biblioteca de servicios simulados) | Permite probar el BFF aislando a los demás servicios y simular caídas |
 | **Suite de QA sin mocks** (`qa/`) | Se ejecuta contra el sistema real levantado con `python scripts/dev.py up` |
 | **`scripts/stress.py`** | Herramienta propia de estrés (apunta solo a `127.0.0.1`): línea base, lectura masiva, rampa de concurrencia, ingreso masivo, conexiones lentas y cuerpos gigantes |
+| **k6** (Grafana) | La misma rampa en `scripts/k6/rampa.js`, con panel de gráficos en vivo (`K6_WEB_DASHBOARD=true`). Gasta ~30 % de un núcleo frente al 110–150 % de `stress.py`, así que no le quita CPU al servidor y mide mejor su techo |
+| **waitress** | Servidor de producción para Windows (`dev.py up --server waitress`): reutiliza conexiones como gunicorn en Docker; es el que se usa para medir carga |
 | **jsdom + axe-core** | Verificación de la interfaz sin navegador y auditoría de accesibilidad |
 | **`check_secrets.py` + pip-audit** | Análisis estático de secretos y de vulnerabilidades de dependencias |
 | **GitHub Actions** | Integración continua en cada push a `main` y en cada pull request |
@@ -86,6 +88,10 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
 - Latencia p95 secuencial entre **63 y 91 ms** en las consultas principales.
 - Con 10 usuarios concurrentes: p95 ≤ **150 ms** y **0 errores**.
 - **0 violaciones de accesibilidad** en las pantallas auditadas.
+- **Rampa de 10 a 400 conexiones** (noviembre de 2026, ver el README): con el servidor de Flask, errores desde 200 conexiones
+  y la persona normal sin servicio a 400; con waitress y la caché de lugares, **0 errores en todos los escalones**, ≈ 750
+  respuestas/s medidas con k6 y p95 entre 842 y 1 249 ms con 400 conexiones (en el límite de la meta de 1 s, según la carga
+  del equipo).
 
 > [!NOTE]
 > Estas cifras se midieron en un servidor de desarrollo, por lo que son de referencia.
@@ -112,7 +118,8 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
 
 | Riesgo | Detalle |
 |---|---|
-| **Entorno de ejecución** | La QA de extremo a extremo se ejecutó en el servidor de desarrollo de Flask; no se ha medido contra gunicorn ni contra Docker. |
+| **Entorno de ejecución** | La QA de extremo a extremo se ejecutó con el servidor de desarrollo de Flask y con waitress (`--server waitress`); no se ha medido contra gunicorn ni contra Docker. |
+| **Medidor en el mismo equipo** | La herramienta de carga y el sistema comparten los 4 núcleos: `stress.py` subestima la capacidad (≈ 530/s frente a ≈ 750/s con k6). Lo fiable sería medir desde otro equipo o dentro de la red de Docker. |
 | **Navegadores** | La revisión manual se hizo solo con Chromium; faltan lectores de pantalla y dispositivos reales. |
 | **Correo real** | La entrega se probó con un servidor SMTP local, no contra Gmail. |
 | **Datos de demostración** | Las pruebas de afluencia usan datos ficticios; el error de predicción es optimista y debe revalidarse con visitas reales. |

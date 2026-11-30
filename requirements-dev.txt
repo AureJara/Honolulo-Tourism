@@ -19,3 +19,7 @@ Pillow>=10.3,<13
 pytest>=9.1.1
 responses>=0.26.3
 pgserver>=0.1.4
+
+# Servidor para `python scripts/dev.py up --server waitress`: reutiliza conexiones (el de Flask no) y funciona en Windows.
+# Solo desarrollo local: en Docker se usa gunicorn.
+waitress>=3.0,<4

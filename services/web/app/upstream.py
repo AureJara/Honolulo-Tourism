@@ -14,12 +14,13 @@ import threading
 import time
 
 import requests
-from flask import current_app, g, request
+from flask import current_app, g, has_app_context, request
 
 from honolulo_common.http_client import service_session
 
 SERVICES = {"auth": "AUTH_SERVICE_URL", "weather": "WEATHER_SERVICE_URL", "forecast": "FORECAST_SERVICE_URL",
             "catalog": "CATALOG_SERVICE_URL"}
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 # Una sola sesión para todas las llamadas internas: reutiliza conexiones en lugar de abrir (y gastar un puerto local) por
 # cada petición. Sin cookies y compartible entre hilos; ver honolulo_common.http_client.
@@ -110,6 +111,17 @@ def _request(cfg, service: str, method: str, path: str, *, params=None, json=Non
                              data=data, files=files, headers=headers, timeout=_timeout(cfg))
     except requests.RequestException:
         raise UpstreamUnavailable(service) from None
+    finally:
+        if method.upper() not in _READ_METHODS:
+            _forget_public_reads(service)
+
+
+def _forget_public_reads(service: str) -> None:
+    """Una escritura (aunque falle: pudo aplicarse a medias) deja viejas las lecturas públicas guardadas de ese servicio."""
+    if has_app_context():                     # los hilos sin contexto de Flask solo leen
+        store = current_app.extensions.get("public_cache")
+        if store is not None:
+            store.invalidate(f"{service}:")
 
 
 def _send(state: SessionState, service: str, method: str, path: str, *, params=None, json=None,
