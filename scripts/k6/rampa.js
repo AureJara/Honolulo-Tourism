@@ -10,6 +10,9 @@
 //   python scripts/dev.py up --no-rate-limit --server waitress        (otra terminal)
 //   k6 run scripts/k6/rampa.js
 //   K6_WEB_DASHBOARD=true k6 run scripts/k6/rampa.js                  gráficos en vivo en http://127.0.0.1:5665
+//   k6 run -e NIVELES=400,500,600,800 -e TIMEOUT=8s scripts/k6/rampa.js
+//        otros escalones; con TIMEOUT, una petición que no recibe respuesta en ese tiempo cuenta como error (con el valor
+//        por defecto, 30 s, una petición que sigue esperando al terminar el escalón no aparece ni como respuesta ni como error)
 //
 // k6 no se instala con pip: descárgalo de https://github.com/grafana/k6/releases (comprueba el SHA-256 con el archivo
 // k6-vX.Y.Z-checksums.txt de la misma página).
@@ -19,7 +22,12 @@ import { sleep } from 'k6';
 
 const BASE = __ENV.BASE || 'http://127.0.0.1:8000';
 const LOCAL_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
-const LEVELS = [10, 25, 50, 100, 200, 400];
+const MAX_LEVEL = 2000;           // tope por si alguien escribe un cero de más: no se trata de tumbar el propio equipo
+const LEVELS = (__ENV.NIVELES || '10,25,50,100,200,400').split(',').map((s) => parseInt(s, 10)).filter((n) => n > 0);
+if (LEVELS.length === 0 || LEVELS.some((n) => n > MAX_LEVEL)) {
+  throw new Error(`NIVELES debe ser una lista de números entre 1 y ${MAX_LEVEL}, p. ej. 400,500,600,800`);
+}
+const TIMEOUT = __ENV.TIMEOUT || '';
 const STEP_S = 10;
 const GAP_S = 2;
 const ATTACKER_IP = '198.51.100.50';
@@ -67,12 +75,12 @@ export function setup() {
 
 export function carga(data) {
   const path = data.paths[Math.floor(Math.random() * data.paths.length)];
-  http.get(BASE + path, { headers: { 'X-Forwarded-For': ATTACKER_IP }, redirects: 0, timeout: '30s' });
+  http.get(BASE + path, { headers: { 'X-Forwarded-For': ATTACKER_IP }, redirects: 0, timeout: TIMEOUT || '30s' });
 }
 
 export function normal() {
   const path = PROBE_PATHS[Math.floor(Math.random() * PROBE_PATHS.length)];
-  http.get(BASE + path, { headers: { 'X-Forwarded-For': NORMAL_IP }, redirects: 0, timeout: '15s' });
+  http.get(BASE + path, { headers: { 'X-Forwarded-For': NORMAL_IP }, redirects: 0, timeout: TIMEOUT || '15s' });
   sleep(0.25);
 }
 

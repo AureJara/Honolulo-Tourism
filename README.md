@@ -200,7 +200,9 @@ cd qa && python -m pytest -q           # 191 pruebas de QA de extremo a extremo 
 
 La integración continua (`.github/workflows/tests.yml`, GitHub Actions con Python 3.12) ejecuta en cada `push` a `main` y
 en cada *pull request*: `scripts/run_tests.py` (secretos y suites), la **QA de extremo a extremo** de `qa/` (contra el sistema
-completo, levantado en el propio runner; las pruebas de rendimiento corren aparte y no bloquean) y `pip-audit`. El trabajo
+completo, levantado en el propio runner; las pruebas de rendimiento corren aparte y no bloquean) y `pip-audit`. Como la base
+del runner empieza vacía, la CI espera el primer pronóstico del proveedor del clima y corre primero las pruebas de
+aceptación, que registran cuentas. El trabajo
 `listo-para-produccion` resume los tres: se exige en la protección de la rama `main`, y el servidor se actualiza solo cuando
 está en verde.
 
@@ -305,7 +307,10 @@ gasta más CPU que la propia web; k6 gasta ~30 % de un núcleo y mide mejor el t
 ```bash
 k6 run scripts/k6/rampa.js                                   # tabla final con el mismo formato que stress.py
 K6_WEB_DASHBOARD=true k6 run scripts/k6/rampa.js             # además, gráficos en vivo en http://127.0.0.1:5665
+k6 run -e NIVELES=400,500,600,800 -e TIMEOUT=8s scripts/k6/rampa.js   # otros escalones; sin respuesta en 8 s = error
 ```
+
+Mide con el equipo libre: con un juego u otro programa pesado abierto, la web se queda sin CPU y las cifras no valen.
 
 **Capacidad: rampa de 10 a 400 conexiones** (Windows, i5-10300H de 4 núcleos, noviembre de 2026; la herramienta de carga corre
 en el mismo equipo; cifras de referencia):
@@ -323,6 +328,13 @@ de k6 abierto en el mismo equipo dio 1 249 ms: **a 400 conexiones el sistema est
 errores en ambos casos. Las pruebas de abuso dan lo mismo que antes, salvo los mensajes gigantes: waitress contesta `413` al
 instante y cierra la conexión sin leer el cuerpo, así que el cliente de la prueba suele ver «conexión cerrada» en lugar del
 código. El cuello de botella ahora es la web: un solo proceso de Python usa ≈ 1 núcleo (PostgreSQL, menos del 21 %).
+
+**Más de 500 conexiones en Windows** (k6 con `NIVELES=400,500,600,800` y `TIMEOUT=8s`): la web atiende siempre unas 540–740
+respuestas correctas por segundo y no se cae, pero choca con dos topes del sistema operativo. waitress vigila como mucho unas
+508 conexiones por proceso (`select()`), y Windows deja en espera como mucho **200** conexiones que aún no se aceptaron
+(medido: la 201 ya no entra). Por eso, 400 conexiones que llegan **todas a la vez** producen rechazos instantáneos (en la
+rampa gradual, 0 errores), y desde 600 la persona normal se queda sin servicio. Pasar de ~500 exige Linux (Docker) con varios
+procesos de la web o un proxy delante que absorba las conexiones (Caddy).
 
 **Qué se corrigió para llegar ahí:**
 
