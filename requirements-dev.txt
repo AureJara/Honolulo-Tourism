@@ -13,7 +13,7 @@ PyJWT>=2.8,<3
 requests>=2.31,<3
 APScheduler>=3.10,<4
 tzdata
-Pillow>=10.3,<13
+Pillow>=10.3,<14
 
 # Pruebas y PostgreSQL embebido (alternativa a Docker para desarrollo)
 pytest>=9.1.1

@@ -58,7 +58,9 @@ El flujo de **GitHub Actions** ejecuta tres trabajos en paralelo y uno final que
 - **`qa`** — levanta el sistema completo (`scripts/dev.py up --mail file --no-rate-limit`) en el propio runner y corre la suite de
   `qa/` de extremo a extremo, sin mocks. Falla si el sistema no llega a estar listo o si alguna prueba se omite por no encontrarlo
   (la QA se omite sola en ese caso y, sin esa comprobación, saldría en verde). Las pruebas de rendimiento se ejecutan después y
-  **no bloquean**: los tiempos de un runner compartido varían.
+  **no bloquean**: los tiempos de un runner compartido varían. La base del runner empieza vacía, así que antes espera el primer
+  pronóstico del proveedor del clima (si no llega, lo dice) y corre primero las pruebas de aceptación, que registran cuentas:
+  algunas de integridad revisan las cuentas guardadas.
 - **`dependencias`** — ejecuta `pip-audit` sobre las versiones fijadas.
 - **`listo-para-produccion`** — pasa solo si los tres anteriores terminaron en `success`. Un trabajo omitido cuenta como correcto
   para la protección de ramas, por eso este corre siempre y lo comprueba de forma explícita.
