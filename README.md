@@ -178,6 +178,10 @@ docker compose up --build              # http://localhost:8000
 > Los `Dockerfile` y `docker-compose.yml` se escribieron y se validó su sintaxis, pero **no se construyeron** en el
 > equipo de desarrollo (no tenía Docker). Conviene un primer `docker compose up --build` de prueba.
 
+La web arranca con **2 procesos** (`WEB_WORKERS`) y un contenedor **Redis** interno, sin puertos ni disco, donde comparten el
+límite por IP, la caché de lugares y la renovación de sesión (`SHARED_STORE_URL`). Con `WEB_WORKERS=1` y
+`SHARED_STORE_URL=` vacío vuelve a un solo proceso en memoria.
+
 **Correo real (código de confirmación).** En producción `MAIL_BACKEND=smtp`. Con Gmail: `SMTP_HOST=smtp.gmail.com`,
 `SMTP_PORT=587`, `SMTP_USER=tu_cuenta@gmail.com` y `SMTP_PASSWORD` = una **contraseña de aplicación** de Google
 (requiere verificación en dos pasos; no la contraseña normal).
@@ -193,7 +197,7 @@ de desarrollo): se verificaron con pruebas estáticas y ejecutando el script, y 
 ## Pruebas
 
 ```bash
-python scripts/run_tests.py            # revisión de secretos + 966 pruebas: común 192 · auth 157 · weather 30 · forecast 88 · catalog 235 · web 264
+python scripts/run_tests.py            # revisión de secretos + 989 pruebas: común 192 · auth 157 · weather 30 · forecast 88 · catalog 235 · web 287
 python scripts/dev.py up --mail file --no-rate-limit   # (otra terminal) el sistema para la QA de extremo a extremo
 cd qa && python -m pytest -q           # 191 pruebas de QA de extremo a extremo contra el sistema corriendo
 ```
@@ -382,9 +386,11 @@ se construyeron):
   servicio lento puede ocuparlos todos hasta 12 s. Conviene subir `--threads` (la web casi solo espera) y vigilar los tiempos.
 - **El límite por IP no frena un ataque distribuido** (muchas IP a la vez) y vive en la memoria de un solo proceso. Para eso
   hace falta protección en el borde (CDN o WAF) y, con varios procesos, un almacén compartido (ver «Cómo extender»).
-- **El techo es ahora un proceso de la web.** Para pasar de ~750 respuestas/s haría falta correr la web en varios procesos, y
-  entonces el límite por IP, la caché de lugares y la renovación de sesión deberían compartirse entre ellos (p. ej. Redis):
-  si no, una edición borraría la caché de un solo proceso y los demás mostrarían el dato viejo hasta 5 s.
+- **Varios procesos de la web (Docker).** Un proceso de Python llega a ~750 respuestas/s. En Docker la web corre con
+  `WEB_WORKERS` procesos (2 por defecto) y comparte en **Redis** el límite por IP, la caché de lugares y la renovación de
+  sesión (`services/web/app/shared_state.py` y `redis_stores.py`); con varios procesos y sin almacén compartido se niega a
+  arrancar. Está probado con dos «procesos» que comparten un Redis en memoria (`tests/test_shared_state.py`), pero **aún no
+  se midió en Docker**: falta comprobar cuánto sube la capacidad real.
 
 ## API
 
@@ -442,6 +448,7 @@ extensión (cada uno tiene pruebas que lo demuestran, `test_extensibility.py` y 
 | Una acción en la ventana de opiniones | entrada en la tabla `ACTIONS` + botón con `data-action` | `services/web/app/static/js/reviews.js` |
 | Una regla de límite de peticiones | `Rule` en `default_rules()` (o `limiter.add(Rule(...))`) | `services/web/app/ratelimit.py` |
 | Otro almacén del límite (p. ej. Redis, con varios procesos) | clase con el método `hit(clave, límite, ventana)` | `services/web/app/ratelimit.py` |
+| Otro almacén compartido entre procesos de la web (límite, caché y renovación de sesión) | función con `@shared_backend("esquema", shared=True)` y `SHARED_STORE_URL=esquema://…` | `services/web/app/shared_state.py` |
 | Un tipo de evento de seguridad | miembro nuevo de `Event` y una llamada `audit.record(...)` | `services/auth/app/audit.py` |
 | Un escenario de prueba de estrés | función con `@scenario("nombre", "ayuda")` | `scripts/stress.py` |
 | Un patrón de secreto a vigilar | entrada en `RULES` | `scripts/check_secrets.py` |
@@ -457,13 +464,16 @@ en la web, `reviews_api.py` y `admin_reviews.py` separados de la pasarela del cl
 - **JWT HS256 con secreto compartido** entre `auth`, `weather`, `forecast` y `catalog` (la web no lo conoce); el paso
   natural es RS256 + JWKS. Un access token dura 15 min (no se revoca al cerrar sesión; el refresh sí).
 - **Scheduler en proceso**: `weather` y `forecast` corren con **un solo worker** para no duplicar consultas al proveedor.
-- **Web con un worker**: la renovación de tokens rotatorios y la caché de lugares viven en memoria; con varios procesos haría
-  falta afinidad de sesión o un almacén compartido.
+- **Web con varios procesos solo con Redis:** el límite por IP, la caché de lugares y la renovación de tokens rotatorios se
+  comparten en Redis (`SHARED_STORE_URL`); sin él la web corre en un proceso y los guarda en memoria (`dev.py`). Redis
+  guarda 30 s los tokens recién renovados (con el SHA-256 del token como clave): debe quedar en la red interna y sin disco,
+  como en `docker-compose.yml`. Si Redis se cae, la web sigue funcionando: el límite cuenta por proceso, la caché se omite y
+  la renovación se coordina dentro de cada proceso.
 - **Fotos en disco** (volumen `media`); la interfaz `storage.py` permite pasar a S3.
 - **Tailwind por CDN** y fuentes de Google, como en el diseño; para producción conviene compilar y autoalojar.
 - **Política de privacidad**: texto base que requiere revisión legal.
-- **Límite por IP en memoria:** protege a la web de una persona abusadora (ver «Resistencia a abusos»), pero no de un ataque
-  distribuido, y no se comparte entre varios procesos. El bloqueo de cuenta tras 5 fallos sigue activo.
+- **Límite por IP:** protege a la web de una persona abusadora (ver «Resistencia a abusos»), pero no de un ataque
+  distribuido. En Docker se comparte entre los procesos de la web (Redis). El bloqueo de cuenta tras 5 fallos sigue activo.
 - **Límite por IP y auditoría:** la IP que ve `auth` es la que le reenvía la web (`X-Client-IP`); si se publica detrás de un
   proxy hay que declararlo (`TRUSTED_PROXY_HOPS`) o todas las personas parecerán la misma IP. Los eventos de seguridad
   guardan la IP (dato personal): la política de privacidad lo dice y fija 180 días.

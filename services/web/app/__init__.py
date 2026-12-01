@@ -12,8 +12,8 @@ from honolulo_common.errors import ApiError, problem_response, register_error_ha
 from honolulo_common.location import Location
 
 from .config import Config
-from .public_cache import MemoryCache
-from .ratelimit import MemoryStore, RateLimiter, default_rules
+from .ratelimit import RateLimiter, default_rules
+from .shared_state import build_shared_state
 from .security import apply_session_changes, issue_csrf_cookie
 from .upstream import init_state
 
@@ -43,9 +43,11 @@ def create_app(overrides: dict | None = None) -> Flask:
     init_request_id(app)
     register_error_handlers(app)                 # ApiError → JSON (API)
 
-    limiter = RateLimiter(default_rules(), MemoryStore(), enabled=app.config["RATE_LIMIT_ENABLED"])
+    shared = build_shared_state(app.config)            # en memoria, o en Redis con varios procesos (shared_state.py)
+    limiter = RateLimiter(default_rules(), shared.rate_limit, enabled=app.config["RATE_LIMIT_ENABLED"])
     app.extensions["rate_limiter"] = limiter
-    app.extensions["public_cache"] = MemoryCache(app.config["PUBLIC_CACHE_TTL_S"], app.config["PUBLIC_CACHE_MAX_ENTRIES"])
+    app.extensions["public_cache"] = shared.public_cache
+    app.extensions["refresh_coordinator"] = shared.refresh_coordinator
 
     @app.before_request
     def rate_limit():

@@ -14,11 +14,13 @@ requests>=2.31,<3
 APScheduler>=3.10,<4
 tzdata
 Pillow>=10.3,<14
+redis>=6,<9
 
 # Pruebas y PostgreSQL embebido (alternativa a Docker para desarrollo)
 pytest>=9.1.1
 responses>=0.26.3
 pgserver>=0.1.4
+fakeredis>=2.30,<3    # Redis en memoria para probar la web con varios procesos
 
 # Servidor para `python scripts/dev.py up --server waitress`: reutiliza conexiones (el de Flask no) y funciona en Windows.
 # Solo desarrollo local: en Docker se usa gunicorn.

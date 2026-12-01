@@ -41,15 +41,30 @@ class UpstreamUnavailable(Exception):
 class SessionState:
     """Tokens de la petición en curso. Es seguro usarlo desde varios hilos."""
 
-    def __init__(self, cfg, request_id: str, access: str | None, refresh: str | None, client_ip: str = "") -> None:
+    def __init__(self, cfg, request_id: str, access: str | None, refresh: str | None, client_ip: str = "",
+                 coordinator=None) -> None:
         self.cfg, self.request_id, self.client_ip = cfg, request_id, client_ip
         self.access, self.refresh = access, refresh
         self.rotated: dict | None = None     # tokens nuevos que hay que enviar al navegador
         self.cleared = False                 # la sesión dejó de ser válida
         self.lock = threading.RLock()
+        self.coordinator = coordinator       # None: el de este proceso (ver shared_state.py)
+
+
+def ask_auth_to_refresh(refresh_token: str, cfg, client_ip: str = "") -> dict | None:
+    """Canjea el refresh token en auth. None si auth lo rechaza; UpstreamUnavailable si auth no responde."""
+    try:
+        resp = _http.post(f"{cfg['AUTH_SERVICE_URL'].rstrip('/')}/api/v1/auth/refresh",
+                          json={"refresh_token": refresh_token}, headers=_client_headers(client_ip),
+                          timeout=_timeout(cfg))
+    except requests.RequestException:
+        raise UpstreamUnavailable("auth") from None
+    return resp.json() if resp.status_code == 200 else None
 
 
 class _RefreshCoordinator:
+    """Coordina las renovaciones dentro de UN proceso. Con varios procesos, ver redis_stores.RedisRefreshCoordinator."""
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._recent: dict[str, tuple[float, dict]] = {}
@@ -60,16 +75,9 @@ class _RefreshCoordinator:
             self._recent = {k: v for k, v in self._recent.items() if v[0] > now}
             if refresh_token in self._recent:
                 return self._recent[refresh_token][1]
-            try:
-                resp = _http.post(f"{cfg['AUTH_SERVICE_URL'].rstrip('/')}/api/v1/auth/refresh",
-                                  json={"refresh_token": refresh_token}, headers=_client_headers(client_ip),
-                                  timeout=_timeout(cfg))
-            except requests.RequestException:
-                raise UpstreamUnavailable("auth") from None
-            if resp.status_code != 200:
-                return None
-            tokens = resp.json()
-            self._recent[refresh_token] = (now + cfg["REFRESH_REUSE_WINDOW_S"], tokens)
+            tokens = ask_auth_to_refresh(refresh_token, cfg, client_ip)
+            if tokens is not None:
+                self._recent[refresh_token] = (now + cfg["REFRESH_REUSE_WINDOW_S"], tokens)
             return tokens
 
 
@@ -84,7 +92,8 @@ def _client_headers(client_ip: str) -> dict:
 def init_state() -> None:
     cfg = current_app.config
     g.state = SessionState(cfg, getattr(g, "request_id", ""), request.cookies.get(cfg["ACCESS_COOKIE"]),
-                           request.cookies.get(cfg["REFRESH_COOKIE"]), request.remote_addr or "")
+                           request.cookies.get(cfg["REFRESH_COOKIE"]), request.remote_addr or "",
+                           current_app.extensions.get("refresh_coordinator"))
 
 
 def _refresh_session(state: SessionState, failed_access: str | None) -> bool:
@@ -95,7 +104,7 @@ def _refresh_session(state: SessionState, failed_access: str | None) -> bool:
         if not state.refresh:
             state.cleared = True
             return False
-        tokens = coordinator.refresh(state.refresh, state.cfg, state.client_ip)
+        tokens = (state.coordinator or coordinator).refresh(state.refresh, state.cfg, state.client_ip)
         if tokens is None:
             state.access = state.refresh = None
             state.cleared = True

@@ -43,6 +43,11 @@ class Config:
     PUBLIC_CACHE_TTL_S = float(os.getenv("PUBLIC_CACHE_TTL_S", "5"))
     PUBLIC_CACHE_MAX_ENTRIES = int(os.getenv("PUBLIC_CACHE_MAX_ENTRIES", "512"))
 
+    # Varios procesos de la web (gunicorn -w): necesitan un almacén compartido para el límite por IP, la caché y la
+    # renovación de sesión (ver shared_state.py). Vacío = en la memoria del proceso.
+    SHARED_STORE_URL = os.getenv("SHARED_STORE_URL", "")
+    WEB_WORKERS = int(os.getenv("WEB_WORKERS", "1"))
+
     # Las peticiones normales son diminutas; solo la subida de fotos del administrador es grande.
     SMALL_REQUEST_LIMIT = 32 * 1024
     MAX_CONTENT_LENGTH = 6 * 1024 * 1024
