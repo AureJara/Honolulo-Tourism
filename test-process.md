@@ -94,6 +94,9 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
   y la persona normal sin servicio a 400; con waitress y la caché de lugares, **0 errores en todos los escalones**, ≈ 750
   respuestas/s medidas con k6 y p95 entre 842 y 1 249 ms con 400 conexiones (en el límite de la meta de 1 s, según la carga
   del equipo).
+- **Integración continua en verde** (antes `qa` y `dependencias` fallaban) y **0 vulnerabilidades conocidas** según
+  `pip-audit` (antes, 44 avisos en `certifi` y Pillow). La tabla de mejoras «antes / ahora» está en el README.
+- Guía para correr k6 desde la terminal: `docs/Guia-pruebas-k6.docx`.
 
 > [!NOTE]
 > Estas cifras se midieron en un servidor de desarrollo, por lo que son de referencia.

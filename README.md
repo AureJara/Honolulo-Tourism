@@ -286,6 +286,29 @@ Sección «Compra tu boleto» de la página principal (enlace «Boletería» del
   declarados que no se usen (lo vigila una prueba), `.dockerignore` deja fuera secretos y datos locales de las imágenes y
   Dependabot propone las actualizaciones cada semana. `pip-audit` no encuentra vulnerabilidades conocidas.
 
+## Mejoras de rendimiento y confiabilidad (noviembre–diciembre 2026)
+
+Medido en el mismo equipo (Windows, i5-10300H de 4 núcleos), con la misma rampa y sin modificar ninguna prueba existente.
+El detalle está en «Resistencia a abusos y pruebas de estrés» y en `test-process.md`.
+
+| Aspecto | Antes | Ahora |
+|---|---|---|
+| Respuestas por segundo (lecturas) | ≈ 224 | **≈ 750** medido con k6 (× 3,3) |
+| 200 conexiones a la vez | 1 650 errores | **0 errores**, p95 282 ms |
+| 400 conexiones a la vez | 6 713 errores; la persona normal, 0 de 12 respuestas | **0 errores**; p95 entre 842 y 1 249 ms |
+| Puertos ocupados en espera | 16 530 (el tope de Windows: todo fallaba) | **637** |
+| Más de 512 conexiones en Windows | la web **se caía** (lo destapó k6) | deja de aceptar y las demás esperan: **no se cae** |
+| CPU por cada 100 respuestas/s | web 0,74 núcleos · catalog 0,58 | web **0,25** · catalog **0,31**; con la caché, catalog solo atiende opiniones |
+| Varios procesos de la web | imposible: todo vivía en la memoria de un proceso | en Docker, **2 procesos** con Redis compartido (falta medirlo) |
+| Integración continua | `qa` y `dependencias` en rojo desde el 27/10 | **4 de 4 en verde** |
+| Vulnerabilidades conocidas | 44 avisos en `certifi` y Pillow | **0** (`pip-audit`) |
+| Pruebas automáticas | 1 125 | **1 180** |
+
+Qué lo hizo posible: `dev.py up --server waitress` (reutiliza conexiones), el tope de conexiones según `select()` en
+Windows, la caché corta de lugares (`public_cache.py`), el estado compartido en Redis (`shared_state.py`), la CI que espera
+el primer pronóstico y crea cuentas antes de revisarlas, y las dependencias actualizadas. Guía paso a paso para medirlo tú:
+[`docs/Guia-pruebas-k6.docx`](docs/Guia-pruebas-k6.docx).
+
 ## Resistencia a abusos y pruebas de estrés
 
 `scripts/stress.py` mide el sistema **local** (solo acepta `127.0.0.1`: no sirve para atacar servidores ajenos). Cada escenario
