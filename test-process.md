@@ -96,7 +96,9 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
   del equipo).
 - **Integración continua en verde** (antes `qa` y `dependencias` fallaban) y **0 vulnerabilidades conocidas** según
   `pip-audit` (antes, 44 avisos en `certifi` y Pillow). La tabla de mejoras «antes / ahora» está en el README.
-- Guía para correr k6 desde la terminal: `docs/Guia-pruebas-k6.docx`.
+- **Docker con 2 procesos de la web y Redis** (k6 dentro de la red de Docker): ≈ 800 respuestas/s y **0 errores hasta 800
+  conexiones a la vez** (p95 878 ms con 600 y 1 222 ms con 800). Con 1 proceso, ≈ 400 respuestas/s y errores desde 500.
+- Guía para correr k6 desde la terminal (en la PC y en Docker): `docs/Guia-pruebas-k6.docx`.
 
 > [!NOTE]
 > Estas cifras se midieron en un servidor de desarrollo, por lo que son de referencia.

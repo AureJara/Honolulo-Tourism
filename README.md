@@ -175,8 +175,9 @@ cp .env.example .env                   # completar secretos, contraseñas y el S
 docker compose up --build              # http://localhost:8000
 ```
 
-> Los `Dockerfile` y `docker-compose.yml` se escribieron y se validó su sintaxis, pero **no se construyeron** en el
-> equipo de desarrollo (no tenía Docker). Conviene un primer `docker compose up --build` de prueba.
+> Las imágenes se construyeron y los 7 contenedores quedaron sanos en Docker Desktop (diciembre de 2026), y se midió la
+> capacidad con k6 (ver «Varios procesos de la web» más abajo). Para medir, el `.env` debe llevar `RATE_LIMIT_ENABLED=0`;
+> **nunca en producción**.
 
 La web arranca con **2 procesos** (`WEB_WORKERS`) y un contenedor **Redis** interno, sin puertos ni disco, donde comparten el
 límite por IP, la caché de lugares y la renovación de sesión (`SHARED_STORE_URL`). Con `WEB_WORKERS=1` y
@@ -299,7 +300,8 @@ El detalle está en «Resistencia a abusos y pruebas de estrés» y en `test-pro
 | Puertos ocupados en espera | 16 530 (el tope de Windows: todo fallaba) | **637** |
 | Más de 512 conexiones en Windows | la web **se caía** (lo destapó k6) | deja de aceptar y las demás esperan: **no se cae** |
 | CPU por cada 100 respuestas/s | web 0,74 núcleos · catalog 0,58 | web **0,25** · catalog **0,31**; con la caché, catalog solo atiende opiniones |
-| Varios procesos de la web | imposible: todo vivía en la memoria de un proceso | en Docker, **2 procesos** con Redis compartido (falta medirlo) |
+| Varios procesos de la web | imposible: todo vivía en la memoria de un proceso | en Docker, **2 procesos** con Redis compartido: **≈ 800 respuestas/s** |
+| 800 conexiones a la vez (Docker, Linux) | — (en Windows, tope de ~500) | **0 errores**, p95 1 222 ms; con 600, p95 878 ms |
 | Integración continua | `qa` y `dependencias` en rojo desde el 27/10 | **4 de 4 en verde** |
 | Vulnerabilidades conocidas | 44 avisos en `certifi` y Pillow | **0** (`pip-audit`) |
 | Pruebas automáticas | 1 125 | **1 180** |
@@ -412,8 +414,19 @@ se construyeron):
 - **Varios procesos de la web (Docker).** Un proceso de Python llega a ~750 respuestas/s. En Docker la web corre con
   `WEB_WORKERS` procesos (2 por defecto) y comparte en **Redis** el límite por IP, la caché de lugares y la renovación de
   sesión (`services/web/app/shared_state.py` y `redis_stores.py`); con varios procesos y sin almacén compartido se niega a
-  arrancar. Está probado con dos «procesos» que comparten un Redis en memoria (`tests/test_shared_state.py`), pero **aún no
-  se midió en Docker**: falta comprobar cuánto sube la capacidad real.
+  arrancar. Probado con dos «procesos» que comparten un Redis en memoria (`tests/test_shared_state.py`) y medido en Docker
+  con k6 dentro de la red del contenedor `web` (diciembre de 2026, mismo equipo):
+
+  | Conexiones | Docker, 1 proceso | Docker, 2 procesos + Redis |
+  |---|---|---|
+  | 400 (rampa) | 480/s · p95 782 ms · 0 errores | 754/s · p95 662 ms · 0 errores |
+  | 500 (todas a la vez) | 490/s · 349 errores (más de 8 s) | 790/s · p95 712 ms · 0 errores |
+  | 600 (todas a la vez) | 562/s · 328 errores | 809/s · p95 878 ms · 0 errores |
+  | 800 (todas a la vez) | 541/s · 335 errores; la persona normal, 0 de 1 | 818/s · p95 1 222 ms · 0 errores; la persona normal, 9 de 9 |
+
+  El segundo proceso duplica la capacidad, y en Linux no existen los topes de Windows. Con 2 procesos la web usa ~2,3
+  núcleos, `catalog` ~1 (el siguiente límite: las opiniones no tienen caché), PostgreSQL ~0,2 y Redis ~0,06. Cómo
+  repetirlo: `docs/Guia-pruebas-k6.docx`.
 
 ## API
 
