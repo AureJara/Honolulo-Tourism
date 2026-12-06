@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Fecha** | 2026-09-30 (base) · 2026-10-03 (segunda ronda: opiniones, moderación, políticas, seguridad) · 2026-12-01 (sexta ronda: rendimiento, capacidad e integración continua) |
+| **Fecha** | 2026-09-30 (base) · 2026-10-03 (segunda ronda: opiniones, moderación, políticas, seguridad) · 2026-12-01 (sexta ronda: rendimiento, capacidad e integración continua) · 2026-12-06 (máximo de usuarios y prueba por internet) |
 | **Versión probada** | Sistema completo: `web`, `auth`, `weather`, `forecast`, `catalog` + PostgreSQL 16 (embebido) |
 | **Entorno** | Windows 11, Python 3.11, Chromium (panel del navegador integrado), proveedor meteorológico **real** (Open-Meteo), correo en modo `file` y **SMTP real contra un servidor local de pruebas** |
 | **Resultado** | **1 180 pruebas automatizadas en verde** (989 unitarias/integración + 191 de QA de extremo a extremo) y 33 defectos encontrados y corregidos (ninguno crítico; 6 de ellos en la sexta ronda) |
@@ -43,7 +43,7 @@ Pruebas **basadas en riesgo**, de caja negra sobre el sistema real (sin mocks) y
 
 **Rendimiento medido** (servidor de desarrollo de Flask, una instancia): p95 secuencial entre 63 y 91 ms en clima actual, calendario, pronóstico del día, historial y lugares; con 10 usuarios concurrentes p95 ≤ 150 ms y **0 errores**. Página principal p95 30 ms.
 
-**Capacidad (sexta ronda, rampa con k6):** en la PC con waitress y la caché de lugares, ≈ 750 respuestas/s y 0 errores hasta 400 conexiones (antes: ≈ 224 y errores desde 200). En Docker con 2 procesos de la web y Redis, ≈ 800 respuestas/s y **0 errores hasta 800 conexiones a la vez** (p95 878 ms con 600 y 1 222 ms con 800).
+**Capacidad (sexta ronda, rampa con k6):** en la PC con waitress y la caché de lugares, ≈ 750 respuestas/s y 0 errores hasta 400 conexiones (antes: ≈ 224 y errores desde 200). En Docker con 2 procesos de la web y Redis, ≈ 800 respuestas/s y **0 errores hasta 800 conexiones a la vez** (p95 878 ms con 600 y 1 222 ms con 800). **Máximo actual** (2026-12-06): p95 < 1 s hasta ~650–700 usuarios a la vez, 0 errores hasta 1 000 y, con 2 000, el sistema no se cae (entre el 0,5 y el 3 % de las peticiones tardan más de 8 s); techo ≈ 800–880 respuestas/s por CPU.
 
 **Accesibilidad (axe-core, WCAG 2.0/2.1 A y AA):** 0 violaciones en la pantalla principal, registro, administración (lista y edición, ahora con la sección de opiniones), la **ventana de opiniones** y las **políticas** tras las correcciones. En móvil (375 px) no hay desbordamiento horizontal y la ventana cabe en la pantalla.
 
@@ -242,6 +242,14 @@ escalón no cumple p95 < 1 s o < 1 % de errores), pero `stress.py` sigue termina
 abiertos: la renovación compartida en Redis conserva el comportamiento de D28 (cualquier respuesta distinta de 200 cierra la
 sesión).
 
+**Máximo actual y prueba por internet (2026-12-06, sin defectos nuevos):** en Docker con 2 procesos y Redis se subió de 600 a
+2 000 usuarios a la vez con k6 (`TIMEOUT=8s`). Con 650 y 700 el p95 quedó en 927 y 999 ms; con 1 000, 2 095 ms y 0 errores;
+con 1 250, 1 500 y 2 000, entre 266 y 42 peticiones (3 % a 0,5 %) tardaron más de 8 s, sin caídas, y la persona normal recibió
+todas sus respuestas. El límite es el CPU (web ~2,2 núcleos, `catalog` ~1). Después se publicó la web con un túnel de
+Cloudflare: visitantes de afuera cargaron portada, lugares y fotos sin errores, y con `TRUSTED_PROXY_HOPS=1` el registro
+guardó la IP real de cada uno. Docker Desktop no arrancó una vez por un archivo de socket que quedó de la sesión anterior;
+al cerrarlo y abrirlo de nuevo arrancó bien (problema del entorno, no del sistema).
+
 ## 5. Observaciones (no son defectos) y riesgos aceptados
 
 - **Caché pública de 30 s** en `/api/v1/places`: tras editar, un visitante puede ver el texto anterior hasta 30 s (la foto usa claves inmutables, sin este efecto).
@@ -261,7 +269,7 @@ sesión).
 2. **«Loguear con cuentas de Gmail»** se implementó como correo (Gmail o cualquier otro) confirmado con código. **No** hay «Iniciar sesión con Google» (OAuth); requiere credenciales de Google Cloud.
 3. **Despliegue con Caddy**: las imágenes de Docker se construyeron y los 7 contenedores (con Redis) quedaron sanos en Docker Desktop (sexta ronda), pero el despliegue de `deploy/aws/` con Caddy delante no se volvió a ejecutar ni a medir en esta ronda. La protección contra conexiones lentas en producción depende de Caddy.
 4. **Navegadores y dispositivos**: solo Chromium; sin lectores de pantalla reales ni dispositivos físicos.
-5. **Carga**: se midió con `scripts/stress.py` y k6 en Windows (servidor de Flask y waitress, hasta 800 conexiones, ingreso masivo, conexiones lentas, cuerpos gigantes) y en Docker con gunicorn (1 y 2 procesos + Redis, hasta 800 conexiones). Falta: pruebas de larga duración (soak), medir desde otro equipo (la herramienta comparte CPU con el sistema) y medir con Caddy delante. Las cifras son de referencia y varían con la carga del equipo.
+5. **Carga**: se midió con `scripts/stress.py` y k6 en Windows (servidor de Flask y waitress, hasta 800 conexiones, ingreso masivo, conexiones lentas, cuerpos gigantes) y en Docker con gunicorn (1 y 2 procesos + Redis, hasta 2 000 usuarios a la vez). Falta: pruebas de larga duración (soak), medir desde otro equipo (la herramienta comparte CPU con el sistema) y medir con Caddy delante. Las cifras son de referencia y varían con la carga del equipo.
 6. **Políticas de privacidad y de cookies**: son textos base; requieren revisión legal (Ley N.° 29733) y un correo de contacto real (`CONTACT_EMAIL`).
 7. **Datos de fotos reales**: las cascadas del diseño muestran un marcador hasta que el administrador suba fotos.
 8. Sin herramientas externas de pentesting (ZAP/Burp); la batería de seguridad es manual/automatizada propia.

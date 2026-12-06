@@ -187,13 +187,38 @@ límite por IP, la caché de lugares y la renovación de sesión (`SHARED_STORE_
 `SMTP_PORT=587`, `SMTP_USER=tu_cuenta@gmail.com` y `SMTP_PASSWORD` = una **contraseña de aplicación** de Google
 (requiere verificación en dos pasos; no la contraseña normal).
 
+### Mostrarlo en internet desde tu PC (túnel de Cloudflare)
+
+Para una demo o una exposición, sin servidor y sin abrir puertos del router: `cloudflared` abre una conexión de salida hacia
+Cloudflare y da una dirección `https://…trycloudflare.com`. Solo se publica la web (`127.0.0.1:8000`); los demás servicios,
+PostgreSQL y Redis quedan adentro. Probado en diciembre de 2026: visitantes de afuera abrieron la portada, los lugares y las
+fotos sin errores, y la web registró la IP real de cada uno.
+
+Antes, en el `.env`: `RATE_LIMIT_ENABLED=1` (en internet siempre encendido), `COOKIE_SECURE=1` (el túnel usa HTTPS) y
+`TRUSTED_PROXY_HOPS=1` (si no, todos los visitantes llegan con la IP del túnel y el límite por IP los bloquea juntos).
+
+```powershell
+winget install --id Cloudflare.cloudflared         # o el .exe de github.com/cloudflare/cloudflared/releases
+docker compose up -d
+cloudflared tunnel --url http://localhost:8000     # muestra la dirección pública; Ctrl+C la cierra
+docker compose logs -f --since 5m web              # visitas en vivo: IP, hora (UTC), página y navegador
+```
+
+- La PC tiene que quedar prendida con Docker; si cierras el túnel, la dirección cambia.
+- Cualquiera con el enlace entra. El túnel rápido admite **200 peticiones a la vez** (luego `429`) y no tiene garantía: es
+  para pruebas. Para algo estable, un túnel con nombre (cuenta de Cloudflare y dominio propio).
+- **No apuntes k6 a esa dirección:** las pruebas de carga son solo en local.
+- Sin SMTP configurado nadie puede registrarse: el código de confirmación no sale. Configura el correo (arriba) o muestra la
+  parte pública.
+- Netlify no sirve para esto: solo publica páginas estáticas y funciones en JavaScript, TypeScript o Go.
+
 ### Despliegue en AWS
 
 Guía paso a paso en [`docs/despliegue-aws.md`](docs/despliegue-aws.md): un servidor EC2 con Docker Compose y **Caddy**
 delante (HTTPS automático, corte de conexiones lentas y de cuerpos gigantes). Los archivos están en `deploy/aws/`:
 `Caddyfile`, `docker-compose.aws.yml` (solo Caddy queda abierto, puertos 80 y 443) y `generar-env.sh` (crea el `.env`
-con secretos aleatorios sin sobrescribir uno existente). **No se han construido ni ejecutado** (no hay Docker en el equipo
-de desarrollo): se verificaron con pruebas estáticas y ejecutando el script, y la guía dice dónde mirar si algo falla.
+con secretos aleatorios sin sobrescribir uno existente). **No se han construido ni ejecutado**: se verificaron con pruebas
+estáticas y ejecutando el script, y la guía dice dónde mirar si algo falla.
 
 ## Pruebas
 
@@ -302,6 +327,7 @@ El detalle está en «Resistencia a abusos y pruebas de estrés» y en `test-pro
 | CPU por cada 100 respuestas/s | web 0,74 núcleos · catalog 0,58 | web **0,25** · catalog **0,31**; con la caché, catalog solo atiende opiniones |
 | Varios procesos de la web | imposible: todo vivía en la memoria de un proceso | en Docker, **2 procesos** con Redis compartido: **≈ 800 respuestas/s** |
 | 800 conexiones a la vez (Docker, Linux) | — (en Windows, tope de ~500) | **0 errores**, p95 1 222 ms; con 600, p95 878 ms |
+| Máximo de usuarios a la vez (Docker, 2 procesos) | errores desde 200 | p95 < 1 s hasta **~650–700**; **0 errores hasta 1 000**; con 2 000 **no se cae** |
 | Integración continua | `qa` y `dependencias` en rojo desde el 27/10 | **4 de 4 en verde** |
 | Vulnerabilidades conocidas | 44 avisos en `certifi` y Pillow | **0** (`pip-audit`) |
 | Pruebas automáticas | 1 125 | **1 180** |
@@ -399,8 +425,8 @@ llamada interna pasa de ≈ 5–6 ms a ≈ 3 ms y se abren 1–7 conexiones en l
 un servicio es de 3 s (`UPSTREAM_CONNECT_TIMEOUT_S`), aparte de los 12 s para esperar la respuesta: un servicio caído libera el
 hilo enseguida.
 
-**Qué no se pudo comprobar aquí y conviene resolver al publicar** (gunicorn no funciona en Windows y las imágenes de Docker no
-se construyeron):
+**Qué no se pudo comprobar aquí y conviene resolver al publicar** (gunicorn no funciona en Windows, y en Docker solo se midió
+la carga):
 
 - **Conexiones lentas («slowloris»).** Con `gunicorn -w 1 --threads 8`, unas pocas conexiones que envían la petición a
   cuentagotas podrían dejar a la web sin hilos libres. Se resuelve con un proxy delante (nginx, Caddy o el de la plataforma)
@@ -409,8 +435,8 @@ se construyeron):
   **no está probada aquí**.
 - **Hilos de la web.** Cada petición que pasa por la web retiene un hilo mientras espera al servicio interno: con 8 hilos, un
   servicio lento puede ocuparlos todos hasta 12 s. Conviene subir `--threads` (la web casi solo espera) y vigilar los tiempos.
-- **El límite por IP no frena un ataque distribuido** (muchas IP a la vez) y vive en la memoria de un solo proceso. Para eso
-  hace falta protección en el borde (CDN o WAF) y, con varios procesos, un almacén compartido (ver «Cómo extender»).
+- **El límite por IP no frena un ataque distribuido** (muchas IP a la vez). Para eso hace falta protección en el borde (CDN
+  o WAF). Con varios procesos ya se comparte en Redis (ver abajo).
 - **Varios procesos de la web (Docker).** Un proceso de Python llega a ~750 respuestas/s. En Docker la web corre con
   `WEB_WORKERS` procesos (2 por defecto) y comparte en **Redis** el límite por IP, la caché de lugares y la renovación de
   sesión (`services/web/app/shared_state.py` y `redis_stores.py`); con varios procesos y sin almacén compartido se niega a
@@ -427,6 +453,28 @@ se construyeron):
   El segundo proceso duplica la capacidad, y en Linux no existen los topes de Windows. Con 2 procesos la web usa ~2,3
   núcleos, `catalog` ~1 (el siguiente límite: las opiniones no tienen caché), PostgreSQL ~0,2 y Redis ~0,06. Cómo
   repetirlo: `docs/Guia-pruebas-k6.docx`.
+
+  **Máximo actual** (Docker, 2 procesos + Redis, `TIMEOUT=8s`, escalones de `NIVELES=600,650,700,750,800` y
+  `NIVELES=1000,1250,1500,1750,2000`; diciembre de 2026, mismo equipo):
+
+  | Usuarios a la vez | Respuestas/s | p95 | Más de 8 s (errores) | Persona normal |
+  |---|---|---|---|---|
+  | 600 | 768 | 1 082 ms | 0 | 12 de 12 |
+  | 650 | 840 | **927 ms** | 0 | 11 de 11 |
+  | 700 | 841 | **999 ms** | 0 | 10 de 10 |
+  | 750 | 787 | 1 468 ms | 0 | 9 de 9 |
+  | 1 000 | 802 | 2 095 ms | **0** | 11 de 11 |
+  | 1 250 | 865 | 6 038 ms | 266 (~3 %) | 11 de 11 |
+  | 1 500 | 868 | 5 208 ms | 131 (~1,5 %) | 7 de 7 |
+  | 2 000 | 775 | 4 064 ms | 42 (~0,5 %) | 4 de 4 |
+
+  El techo es de **≈ 800–880 respuestas/s**, por CPU: la web usa ~2,2 núcleos (sus 2 procesos llenos), `catalog` ~1,
+  PostgreSQL ~0,3, Redis ~0,1 y k6 hasta 1 núcleo en el mismo equipo. Con buena experiencia (p95 < 1 s) aguanta **~650–700
+  usuarios a la vez**; sin errores, hasta **1 000** (p95 ~2 s). Desde 1 250 entre el 0,5 y el 3 % de las peticiones tardan
+  más de 8 s (sobre todo al entrar cada tanda nueva), pero el sistema no se cae y la persona normal siempre recibió
+  respuesta. Estos usuarios piden sin pausa; una persona real hace clic cada varios segundos, así que con pausas de 5–10 s el
+  mismo techo alcanzaría para unas 4 000–8 000 personas navegando (estimación, no medida). Entre corridas el p95 varía:
+  600 dio 878 ms en la anterior y 1 082 ms en esta.
 
 ## API
 

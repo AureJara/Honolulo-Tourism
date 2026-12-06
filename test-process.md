@@ -24,7 +24,7 @@ El grupo sigue un **ciclo corto y repetible**:
 | **Privacidad, límite por IP y auditoría** | Contraseñas y secretos fuera de registros, bloqueo con 429, auditoría de seguridad | `qa/test_privacy_secrets.py`, `qa/test_rate_limit_and_audit.py` | 18 y 10 |
 | **Resiliencia y sesión** | Servicios caídos, degradación de la interfaz, renovación de sesión concurrente | `qa/test_resilience.py`, `qa/test_session.py` | 7 y 6 |
 | **Integridad de datos** | Restricciones de la base ante datos inválidos | `qa/test_db_integrity.py` | 16 |
-| **Rendimiento y estrés** | Latencia p50/p95 y concurrencia; conexiones masivas y lentas, cuerpos gigantes; rampa de 10 a 400 conexiones | `qa/test_performance.py`, `scripts/stress.py`, `scripts/k6/rampa.js` | 12 (+ herramienta propia y k6) |
+| **Rendimiento y estrés** | Latencia p50/p95 y concurrencia; conexiones masivas y lentas, cuerpos gigantes; rampa de 10 a 400 conexiones y búsqueda del máximo (hasta 2 000 en Docker) | `qa/test_performance.py`, `scripts/stress.py`, `scripts/k6/rampa.js` | 12 (+ herramienta propia y k6) |
 | **Funciones nuevas (e2e)** | Opiniones y moderación, entrega de correo, afluencia y boletería de punta a punta | `qa/test_reviews_e2e.py`, `test_email_delivery.py`, `test_visits_e2e.py`, `test_tickets_e2e.py` | 23, 6, 10 y 5 |
 | **Interfaz y accesibilidad** | Flujos reales, teclado, móvil 375 px, WCAG 2.1 AA, comportamiento de la interfaz con jsdom | Manual + axe-core + jsdom | Revisión manual |
 | **Análisis estático** | Secretos en el código y dependencias con vulnerabilidades conocidas | `scripts/check_secrets.py` · pip-audit | En cada cambio |
@@ -98,6 +98,11 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
   `pip-audit` (antes, 44 avisos en `certifi` y Pillow). La tabla de mejoras «antes / ahora» está en el README.
 - **Docker con 2 procesos de la web y Redis** (k6 dentro de la red de Docker): ≈ 800 respuestas/s y **0 errores hasta 800
   conexiones a la vez** (p95 878 ms con 600 y 1 222 ms con 800). Con 1 proceso, ≈ 400 respuestas/s y errores desde 500.
+- **Máximo actual** (Docker, 2 procesos y Redis, de 600 a 2 000 usuarios a la vez): techo de ≈ 800–880 respuestas/s por
+  CPU; p95 < 1 s hasta **~650–700 usuarios**, **0 errores hasta 1 000** (p95 ~2 s) y, desde 1 250, entre el 0,5 y el 3 % de
+  las peticiones tardan más de 8 s, pero el sistema no se cae y la persona normal siempre recibe respuesta. Tabla en el README.
+- **Prueba de humo por internet** (túnel de Cloudflare, diciembre de 2026): visitantes de afuera cargaron la portada, los
+  lugares y las fotos sin errores, y la web registró la IP real de cada uno (`TRUSTED_PROXY_HOPS=1`).
 - Guía para correr k6 desde la terminal (en la PC y en Docker): `docs/Guia-pruebas-k6.docx`.
 
 > [!NOTE]
@@ -115,7 +120,7 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
 | Probar seguridad, resiliencia y estrés | Informe de hallazgos y correcciones | ✅ Realizado; repetir tras cambios importantes |
 | Medir la cobertura de código (p. ej. `coverage.py`) y fijar un mínimo | Porcentaje de cobertura por servicio | ⏳ Por hacer |
 | Pruebas de aceptación automatizadas en navegador real (p. ej. Playwright) | Scripts y capturas de los flujos de compra y consulta | ⏳ Por hacer |
-| Probar con gunicorn y con Docker (despliegue real) | Resultados de carga y de arranque | ⏳ Por hacer |
+| Probar con gunicorn y con Docker (despliegue real) | Resultados de carga y de arranque | 🔄 Carga y arranque medidos en Docker (hasta 2 000 usuarios); falta la QA de extremo a extremo contra Docker |
 | Registrar cada defecto, corregirlo y añadir su prueba de regresión | Tabla de defectos en el informe de QA | 🔄 Continuo |
 | Calcular las métricas ISO/IEC 25023 y redactar el informe final | Informe con métricas y conclusiones | ⏳ Por hacer |
 
@@ -125,7 +130,8 @@ En GitHub, activa la protección de la rama `main` (*Settings → Branches*) y e
 
 | Riesgo | Detalle |
 |---|---|
-| **Entorno de ejecución** | La QA de extremo a extremo se ejecutó con el servidor de desarrollo de Flask y con waitress (`--server waitress`); no se ha medido contra gunicorn ni contra Docker. |
+| **Entorno de ejecución** | La QA de extremo a extremo se ejecutó con el servidor de desarrollo de Flask y con waitress (`--server waitress`). En Docker, con gunicorn, solo se midieron la carga y el arranque. |
+| **Demo por túnel** | La web corre en la PC del grupo: si se apaga o se cierra el túnel, la dirección deja de funcionar y cambia. Sin SMTP configurado no se puede crear cuenta. |
 | **Medidor en el mismo equipo** | La herramienta de carga y el sistema comparten los 4 núcleos: `stress.py` subestima la capacidad (≈ 530/s frente a ≈ 750/s con k6). Lo fiable sería medir desde otro equipo o dentro de la red de Docker. |
 | **Navegadores** | La revisión manual se hizo solo con Chromium; faltan lectores de pantalla y dispositivos reales. |
 | **Correo real** | La entrega se probó con un servidor SMTP local, no contra Gmail. |

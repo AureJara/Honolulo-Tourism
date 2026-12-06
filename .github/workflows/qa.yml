@@ -1,0 +1,233 @@
+# QA de extremo a extremo y estrés, en la máquina virtual de GitHub (se ejecuta a mano: pestaña Actions → «QA y estrés»).
+#
+# Todo corre DENTRO del runner y las pruebas apuntan a su propio 127.0.0.1: no se toca ningún servidor externo (ni el de
+# AWS). Dos trabajos en paralelo:
+#   · qa-e2e        el sistema con scripts/dev.py (como en local) + resiliencia, sesión y rendimiento. Al final, una
+#                   ronda corta de stress.py contra ese mismo servidor de desarrollo, para comparar con el otro trabajo.
+#   · estres-docker el sistema con Docker Compose y Caddy delante (gunicorn, Python 3.12: como en el servidor de AWS,
+#                   pero sin HTTPS porque no hay dominio público) + stress.py.
+#
+# No corre en cada push: tarda varios minutos y depende del proveedor real del clima (Open-Meteo).
+# Los resultados quedan en el resumen de cada trabajo y, completos, en los artefactos de la ejecución.
+name: QA y estrés
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-estres-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash          # con `shell: bash` GitHub activa pipefail: un `pytest … | tee` que falla hace fallar el paso
+
+jobs:
+  qa-e2e:
+    name: QA de extremo a extremo (resiliencia, sesión y rendimiento)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            requirements-lock.txt
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          mkdir -p resultados
+
+      - name: Levantar el sistema completo en segundo plano
+        run: |
+          nohup python scripts/dev.py up --mail file --no-rate-limit > dev.log 2>&1 &
+          # dev.py imprime «Ctrl+C para detener» cuando ya revisó la salud de los cinco servicios.
+          for i in $(seq 1 120); do
+            if grep -q "Ctrl+C para detener" dev.log; then
+              cat dev.log
+              if grep -q "✘" dev.log; then echo "::error::Algún servicio no arrancó"; exit 1; fi
+              exit 0
+            fi
+            sleep 2
+          done
+          cat dev.log
+          echo "::error::El sistema no arrancó en 4 minutos"
+          exit 1
+
+      - name: Esperar los primeros datos del clima (el sistema los pide a Open-Meteo al arrancar)
+        run: |
+          python - <<'EOF'
+          import time
+
+          import pgserver
+          import psycopg
+
+          server = pgserver.get_server(".pgdata", cleanup_mode=None)
+          tables = {"weather_db": "weather_observations", "forecast_db": "weather_forecasts"}
+          deadline = time.time() + 180
+          while True:
+              counts = {}
+              for db, table in tables.items():
+                  with psycopg.connect(server.get_uri(database=db)) as conn:
+                      counts[db] = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+              if all(counts.values()):
+                  print("Datos del clima listos:", counts)
+                  break
+              if time.time() > deadline:
+                  raise SystemExit(f"Sin datos del proveedor tras 3 minutos ({counts}): ¿Open-Meteo no responde?")
+              time.sleep(5)
+          EOF
+
+      - name: Resiliencia, sesión y rendimiento
+        run: |
+          python -m pytest qa/test_resilience.py qa/test_session.py qa/test_performance.py \
+            -v -s -rs -p no:cacheprovider --junitxml=resultados/qa.xml 2>&1 | tee resultados/qa.txt
+
+      - name: Ninguna prueba omitida
+        run: |
+          # conftest.py omite todo si el sistema no responde: eso no debe pasar por un verde.
+          python - <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("resultados/qa.xml").getroot()
+          suite = root if root.tag == "testsuite" else root.find("testsuite")
+          total, skipped = int(suite.get("tests")), int(suite.get("skipped"))
+          print(f"{total} pruebas, {skipped} omitidas")
+          sys.exit("Hay pruebas omitidas: el sistema no estaba disponible" if skipped else 0)
+          EOF
+
+      - name: Estrés contra el servidor de desarrollo (para comparar con el trabajo de Docker)
+        run: |
+          for scenario in baseline read-flood oversize; do
+            python scripts/stress.py "$scenario" --concurrency 100 --duration 15 | tee "resultados/estres-dev-$scenario.txt"
+          done
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "## QA de extremo a extremo (servidor de desarrollo de Flask)"
+            echo '```'
+            grep -E "PASSED|FAILED|ERROR|SKIPPED| p95=|passed|failed" resultados/qa.txt 2>/dev/null || echo "(sin resultados)"
+            echo '```'
+            for f in resultados/estres-dev-*.txt; do
+              [ -e "$f" ] || continue
+              echo "### $(basename "$f" .txt)"
+              echo '```'; cat "$f"; echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Guardar resultados y registros
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-e2e
+          path: |
+            resultados/
+            dev.log
+            .logs/
+          include-hidden-files: true       # .logs/ empieza con punto: sin esto el artefacto lo omite
+          if-no-files-found: ignore
+
+  estres-docker:
+    name: Estrés contra Docker (gunicorn + Caddy, como en AWS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar lo que necesita stress.py
+        run: |
+          pip install "requests>=2.31,<3"
+          mkdir -p resultados
+
+      - name: Crear el .env con el mismo script del servidor
+        run: |
+          bash deploy/aws/generar-env.sh localhost        # secretos aleatorios, TRUSTED_PROXY_HOPS=1 y Caddy en COMPOSE_FILE
+          set_env() { if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi; }
+          set_env DOMAIN ":80"                 # Caddy en HTTP: sin dominio público no hay certificado
+          set_env COOKIE_SECURE 0
+          set_env SMTP_HOST localhost          # el compose lo exige; el estrés no envía correos
+          set_env CONTACT_EMAIL qa@example.com
+          set_env RATE_LIMIT_ENABLED 0         # primera fase: capacidad real, sin el límite por IP
+
+      - name: Construir y levantar con Docker Compose
+        run: docker compose up -d --build
+
+      - name: Esperar a que Caddy y los servicios respondan
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1/readyz 2>/dev/null | python -c "import json,sys; d=json.load(sys.stdin)['dependencies']; sys.exit(any(v != 'ok' for v in d.values()))"; then
+              echo "Todo listo"; docker compose ps; exit 0
+            fi
+            sleep 5
+          done
+          docker compose ps
+          docker compose logs --tail 80
+          echo "::error::El sistema no respondió en 7 minutos y medio"
+          exit 1
+
+      - name: Estrés a través de Caddy (baseline, read-flood, oversize, slow-connections)
+        run: |
+          for scenario in baseline read-flood oversize slow-connections; do
+            python scripts/stress.py "$scenario" --base http://127.0.0.1 --concurrency 100 --duration 15 \
+              | tee "resultados/estres-docker-$scenario.txt"
+          done
+
+      - name: ¿Se recuperó? Salud y memoria de los contenedores después de la carga
+        run: |
+          sleep 5
+          curl -fsS http://127.0.0.1/readyz | tee resultados/estres-docker-readyz.json
+          echo
+          docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}" | tee resultados/estres-docker-memoria.txt
+          python -c "import json,sys; d=json.load(open('resultados/estres-docker-readyz.json'))['dependencies']; bad=[k for k,v in d.items() if v!='ok']; sys.exit(f'No se recuperaron: {bad}' if bad else 0)"
+
+      - name: El límite por IP en acción
+        run: |
+          # Segunda fase: límite activo. Se va directo a la web (127.0.0.1:8000) para que stress.py pueda simular dos IP
+          # distintas con X-Forwarded-For; en el servidor real ese puerto no se alcanza desde fuera.
+          sed -i "s|^RATE_LIMIT_ENABLED=.*|RATE_LIMIT_ENABLED=1|" .env
+          docker compose up -d web
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz >/dev/null 2>&1 && break; sleep 2; done
+          python scripts/stress.py read-flood --base http://127.0.0.1:8000 --concurrency 100 --duration 15 \
+            | tee resultados/estres-docker-limite-por-ip.txt
+
+      - name: Resumen
+        if: always()
+        run: |
+          {
+            echo "## Estrés contra Docker (gunicorn + Caddy)"
+            for f in resultados/estres-docker-*.txt; do
+              [ -e "$f" ] || continue
+              echo "### $(basename "$f" .txt)"
+              echo '```'; cat "$f"; echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Registros de los contenedores
+        if: always()
+        run: docker compose logs --no-color > resultados/docker.log 2>&1 || true
+
+      - name: Guardar resultados y registros
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: estres-docker
+          path: resultados/
+          if-no-files-found: ignore
