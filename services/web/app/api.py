@@ -10,6 +10,7 @@ from flask import Blueprint, Response, g, jsonify, request
 
 from honolulo_common.errors import ApiError
 
+from .public_cache import public_get
 from .relay import json_or_none, relay
 from .security import require_xhr_header
 from .upstream import UpstreamUnavailable, anonymous, downstream
@@ -130,12 +131,13 @@ def places_detail(slug: str):
 
 def _public_catalog(path: str) -> Response:
     try:
-        resp = anonymous("catalog", "GET", path)
+        resp, hit = public_get("catalog", path)
     except UpstreamUnavailable:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "El catálogo de lugares no está disponible. Inténtelo nuevamente.") from None
     out = Response(resp.content, status=resp.status_code,
                    content_type=resp.headers.get("Content-Type", "application/json"))
     out.headers["Cache-Control"] = "public, max-age=30" if resp.status_code == 200 else "no-store"
+    out.headers["X-Cache"] = "HIT" if hit else "MISS"
     return out
 
 
