@@ -98,21 +98,57 @@ jobs:
           echo "Sistema listo:"
           curl -fsS http://127.0.0.1:8000/readyz
 
+      # El servicio de pronóstico consulta al proveedor (Open-Meteo) unos segundos después de arrancar. En el runner la base
+      # empieza vacía: sin esta espera, las pruebas del calendario corrían antes de que llegara el primer pronóstico.
+      - name: Esperar el primer pronóstico del proveedor del clima
+        run: |
+          python - <<'PY'
+          import sys
+          import time
+
+          import pgserver
+          import psycopg
+          from honolulo_common.testing import with_database
+
+          uri = with_database(pgserver.get_server(".pgdata", cleanup_mode=None).get_uri(), "forecast_db")
+          ultimo = None
+          for _ in range(60):
+              with psycopg.connect(uri) as conn:
+                  guardados = conn.execute("select count(*) from weather_forecasts").fetchone()[0]
+                  ultimo = conn.execute("select ok, http_status, error from provider_fetch_log "
+                                        "order by fetched_at desc limit 1").fetchone()
+              if guardados:
+                  print(f"Pronósticos guardados: {guardados} (última consulta al proveedor: {ultimo})")
+                  sys.exit(0)
+              time.sleep(3)
+          print(f"::error::No llegó ningún pronóstico en 3 minutos. Última consulta al proveedor: {ultimo or 'ninguna'}")
+          sys.exit(1)
+          PY
+
+      # Primero las de aceptación (registran cuentas, como en cualquier sistema en uso) y después el resto: algunas de
+      # integridad revisan las cuentas guardadas y, con la base recién creada del runner, aún no había ninguna. Las dos
+      # pasadas corren siempre y el paso falla si falló cualquiera.
       - name: Pruebas de QA de extremo a extremo
         working-directory: qa
-        run: python -m pytest -q -rs -p no:cacheprovider --ignore=test_performance.py --junitxml=../qa-junit.xml
+        run: |
+          estado=0
+          python -m pytest -q -rs -p no:cacheprovider test_e2e_acceptance.py --junitxml=../qa-junit-1.xml || estado=1
+          python -m pytest -q -rs -p no:cacheprovider --ignore=test_performance.py --ignore=test_e2e_acceptance.py \
+            --junitxml=../qa-junit-2.xml || estado=1
+          exit $estado
 
       # La QA se omite sola si el sistema no responde; sin esta comprobación eso saldría en verde.
       - name: Comprobar que ninguna prueba se omitió por falta del sistema
         run: |
           python - <<'PY'
+          import glob
           import sys
           import xml.etree.ElementTree as ET
 
-          raiz = ET.parse("qa-junit.xml").getroot()
-          total = sum(int(s.get("tests", 0)) for s in ([raiz] if raiz.tag == "testsuite" else list(raiz)))
+          raices = [ET.parse(f).getroot() for f in sorted(glob.glob("qa-junit-*.xml"))]
+          total = sum(int(s.get("tests", 0)) for r in raices for s in ([r] if r.tag == "testsuite" else list(r)))
           omitidas = [(c.get("classname", "") + "::" + c.get("name", ""), s.get("message") or "")
-                      for c in raiz.iter("testcase") for s in c.findall("skipped")]
+                      for r in raices for c in r.iter("testcase") for s in c.findall("skipped")]
           print(f"QA: {total} pruebas, {len(omitidas)} omitidas")
           for nombre, motivo in omitidas:
               print(f"  omitida: {nombre} — {motivo}")
@@ -137,8 +173,9 @@ jobs:
           path: |
             dev-up.log
             .logs/
-            qa-junit.xml
+            qa-junit-*.xml
           if-no-files-found: ignore
+          include-hidden-files: true          # .logs/ es una carpeta oculta: sin esto no se subía
           retention-days: 7
 
   dependencias:

@@ -15,7 +15,7 @@ SERVICES = ("auth", "weather", "forecast", "catalog", "web")
 # Nombre del paquete en pip -> módulo que se importa en el código.
 IMPORT_NAME = {"flask": "flask", "flask-sqlalchemy": "flask_sqlalchemy", "flask-migrate": "flask_migrate",
                "sqlalchemy": "sqlalchemy", "marshmallow": "marshmallow", "pyjwt": "jwt", "requests": "requests",
-               "apscheduler": "apscheduler", "pillow": "PIL"}
+               "apscheduler": "apscheduler", "pillow": "PIL", "redis": "redis"}
 # Se necesitan para funcionar aunque ningún archivo los importe: servidor de producción, controlador de la base
 # (SQLAlchemy lo carga por la URL ``postgresql+psycopg://``) y datos de zonas horarias.
 RUNTIME_ONLY = {"gunicorn", "psycopg", "tzdata"}

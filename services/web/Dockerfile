@@ -16,6 +16,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
 
-# Un worker con hilos: la renovación de tokens (refresh rotatorio) se coordina en memoria dentro del
-# proceso. Para escalar a varios procesos ver README, «Limitaciones conocidas».
-CMD ["gunicorn", "-b", "0.0.0.0:8000", "-w", "1", "--threads", "8", "--access-logfile", "-", "wsgi:app"]
+# WEB_WORKERS procesos con 8 hilos cada uno. Con más de uno, la web necesita SHARED_STORE_URL (Redis) para compartir el
+# límite por IP, la caché de lugares y la renovación de sesión; sin él se niega a arrancar (app/shared_state.py).
+CMD ["sh", "-c", "exec gunicorn -b 0.0.0.0:8000 -w ${WEB_WORKERS:-1} --threads 8 --access-logfile - wsgi:app"]

@@ -30,7 +30,27 @@ services:
       FORECAST_SERVICE_URL: http://forecast:5003
       CATALOG_SERVICE_URL: http://catalog:5004
       CONTACT_EMAIL: ${CONTACT_EMAIL:-contacto@honolulo-tingomaria.pe}
-    depends_on: [auth, weather, forecast, catalog]
+      # Varios procesos de la web; comparten el límite por IP, la caché y la renovación de sesión en Redis.
+      WEB_WORKERS: ${WEB_WORKERS:-2}
+      SHARED_STORE_URL: ${SHARED_STORE_URL:-redis://redis:6379/0}
+    depends_on:
+      auth: { condition: service_started }
+      weather: { condition: service_started }
+      forecast: { condition: service_started }
+      catalog: { condition: service_started }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Estado compartido de los procesos de la web. Solo en la red interna (sin puertos publicados) y SIN guardar nada en
+  # disco: guarda durante 30 s los tokens recién renovados para que dos procesos no canjeen el mismo.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     restart: unless-stopped
 
   auth:
